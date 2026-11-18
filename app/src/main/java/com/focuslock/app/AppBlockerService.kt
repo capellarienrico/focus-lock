@@ -70,9 +70,9 @@ class AppBlockerService : Service() {
                 Intent.ACTION_SCREEN_OFF -> {
                     isScreenInteractive = false
                     floatingPill?.hide()
-                    // Pausa polling rápido e mantém standby leve a cada 5s (0% CPU, sem wakelock)
+                    // Pausa polling rápido e mantém standby leve de 2.5s
                     handler.removeCallbacks(watchdogRunnable)
-                    handler.postDelayed(watchdogRunnable, 5_000L)
+                    handler.postDelayed(watchdogRunnable, 2_500L)
                 }
                 Intent.ACTION_SCREEN_ON,
                 Intent.ACTION_USER_PRESENT -> {
@@ -85,24 +85,19 @@ class AppBlockerService : Service() {
 
     private val watchdogRunnable = object : Runnable {
         override fun run() {
-            val pmInteractive = powerManager?.isInteractive ?: true
-            if (!pmInteractive) {
-                // Tela apagada: esconde a pílula flutuante e aguarda em standby leve de 5s.
-                // Se acabamos de receber ACTION_SCREEN_ON e o hardware do display ainda está
-                // finalizando o wake-up, tenta novamente rapidamente em 250ms em vez de dormir 5s.
-                val retryDelay = if (isScreenInteractive) 250L else 5_000L
-                isScreenInteractive = false
-                floatingPill?.hide()
-                handler.removeCallbacks(this)
-                handler.postDelayed(this, retryDelay)
-                return
-            }
-
-            // Tela garantidamente ligada
-            isScreenInteractive = true
-
             var nextDelay = 15_000L
             try {
+                val pmInteractive = powerManager?.isInteractive ?: true
+                if (!pmInteractive && !isScreenInteractive) {
+                    // Tela confirmadamente apagada
+                    floatingPill?.hide()
+                    nextDelay = 2_500L
+                    return
+                }
+
+                // Tela interativa (ou acordando)
+                isScreenInteractive = true
+
                 val prefs = getPrefs()
 
                 val isBlocking = prefs.isBlockingCurrentlyActive()
@@ -119,7 +114,7 @@ class AppBlockerService : Service() {
                         NotificationFilterStore.getInstance(this@AppBlockerService).getActiveCount() > 0
 
                 if (isBlocking) {
-                    nextDelay = 400L
+                    nextDelay = 350L
                     if (!wasBlockingActive) {
                         wasBlockingActive = true
                         FocusQuickTileService.requestListeningStateSafe(this@AppBlockerService)
@@ -136,26 +131,24 @@ class AppBlockerService : Service() {
                     }
 
                     if (isTimeLimitMonitoring || isPillHomeOnlyTracking) {
-                        nextDelay = if (isTimeLimitMonitoring) 1200L else 1800L
+                        nextDelay = if (isTimeLimitMonitoring) 1000L else 1500L
                         checkCurrentWindowAndEvaluate(
                             isBlocking = false,
                             isTimeLimitMonitoring = isTimeLimitMonitoring
                         )
                     } else {
-                        // Estado 100% Ocioso: atualiza pílula (caso PILL_MODE_ALWAYS / OFF) e dorme até o próximo minuto!
+                        // Estado Ocioso: atualiza pílula e checa novamente a cada 15s para garantir transições de horário imediatas
                         updateFloatingPillForCurrentState()
-                        val now = System.currentTimeMillis()
-                        nextDelay = if (prefs.hasAnyEnabledSchedule()) {
-                            (60_000L - (now % 60_000L) + 150L).coerceIn(2_000L, 60_150L)
-                        } else {
-                            60_000L
-                        }
+                        nextDelay = 15_000L
                     }
                 }
-            } catch (e: Exception) {
-                Log.e("AppBlockerService", "Erro no monitoramento de foco", e)
+            } catch (t: Throwable) {
+                Log.e("AppBlockerService", "Erro crítico no monitoramento de foco (recuperando)", t)
+                nextDelay = 1_000L
+            } finally {
+                handler.removeCallbacks(this)
+                handler.postDelayed(this, nextDelay)
             }
-            handler.postDelayed(this, nextDelay)
         }
     }
 
@@ -339,6 +332,8 @@ class AppBlockerService : Service() {
                 try {
                     cachedTodayUsageMap = AppMetadataHelper.queryTodayUsageMap(applicationContext)
                     lastUsageRefreshMillis = System.currentTimeMillis()
+                } catch (t: Throwable) {
+                    Log.w("AppBlockerService", "Falha ao consultar mapa diário de uso", t)
                 } finally {
                     isRefreshingUsage = false
                 }
@@ -430,10 +425,6 @@ class AppBlockerService : Service() {
                     }
                 }
                 UsageEvents.Event.ACTIVITY_PAUSED -> {
-                    if (evPkg == latestActivePkg && ts >= latestActiveTime) {
-                        latestActivePkg = null
-                        latestActiveClass = ""
-                    }
                     if (evPkg == currentForegroundPackage &&
                         (currentForegroundClass.isEmpty() || evCls.isEmpty() || evCls == currentForegroundClass)
                     ) {
@@ -446,16 +437,16 @@ class AppBlockerService : Service() {
         if (!latestActivePkg.isNullOrBlank()) {
             currentForegroundPackage = latestActivePkg
             currentForegroundClass = latestActiveClass
-        } else if (sawCurrentPkgPaused) {
+        } else if (sawCurrentPkgPaused && currentForegroundPackage == this.packageName) {
             currentForegroundPackage = ""
             currentForegroundClass = ""
         }
 
-        // Fallback: se o pacote em primeiro plano estiver vazio (ex: acabou de ligar a tela, ou ficou mais de 12s sem trocar de app)
-        if (currentForegroundPackage.isBlank()) {
+        // Fallback: se o pacote em primeiro plano estiver vazio ou preso em si mesmo após o usuário sair do app
+        if (currentForegroundPackage.isBlank() || (currentForegroundPackage == this.packageName && !FocusLockApp.isNonLockActivityInForeground)) {
             try {
                 val stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, now - 60_000L, now)
-                val topStat = stats?.maxByOrNull { it.lastTimeUsed }
+                val topStat = stats?.filter { it.packageName != this.packageName }?.maxByOrNull { it.lastTimeUsed }
                 if (topStat != null && topStat.lastTimeUsed > 0L) {
                     currentForegroundPackage = topStat.packageName
                     currentForegroundClass = ""
@@ -572,6 +563,7 @@ class AppBlockerService : Service() {
     }
 
     private fun scheduleRestartAlarm() {
+        if (!isServiceEnabled(this)) return
         try {
             val restartIntent = Intent(applicationContext, BootReceiver::class.java).apply {
                 action = BootReceiver.ACTION_RESTART_SERVICE
@@ -582,12 +574,20 @@ class AppBlockerService : Service() {
                 restartIntent,
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
-            val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager
-            am?.set(
-                AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                SystemClock.elapsedRealtime() + 1000L,
-                pi
-            )
+            val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            val triggerAt = SystemClock.elapsedRealtime() + 1000L
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (am.canScheduleExactAlarms()) {
+                    am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                } else {
+                    am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                }
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+            } else {
+                am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+            }
         } catch (e: Exception) {
             Log.w("AppBlockerService", "Não foi possível agendar reinício automático", e)
         }
@@ -596,6 +596,7 @@ class AppBlockerService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        scheduleRestartAlarm()
         handler.removeCallbacks(watchdogRunnable)
         if (isScreenReceiverRegistered) {
             try {
