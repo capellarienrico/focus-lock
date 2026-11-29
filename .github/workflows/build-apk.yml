@@ -58,17 +58,17 @@ jobs:
           name: FocusLock-Debug-APK
           path: app/build/outputs/apk/debug/app-debug.apk
 
-      - name: Publish GitHub Release v3.7
+      - name: Publish GitHub Release v3.8
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v3.7 >/dev/null 2>&1; then
-            gh release upload v3.7 FocusLock.apk --clobber
+          if gh release view v3.8 >/dev/null 2>&1; then
+            gh release upload v3.8 FocusLock.apk --clobber
           else
-            gh release create v3.7 FocusLock.apk \
-              --title "FocusLock v3.7 — Blindagem Definitiva do Motor em Segundo Plano e Filtro de Notificações" \
-              --notes "FocusLock v3.7 APK assinado! Correções vitais de estabilidade e persistência: (1) Loop Watchdog Imparável: corrigida condição de corrida no reacender da tela que encerrava prematuramente o monitoramento do bloqueador; (2) Re-conexão do Filtro de Notificações: alternância forçada de componente do sistema e rebind automático para garantir que a caixa e o resumo de notificações continuem capturando sem parar; (3) Auto-recuperação (ServiceHeartbeat com alarme exato e stopWithTask=false): prevenção contra congelamento de processos em segundo plano pelo Android/OEMs; (4) Diagnóstico aprimorado na tela inicial." \
+            gh release create v3.8 FocusLock.apk \
+              --title "FocusLock v3.8 — Backup Copy/Paste (FLK1) & Blindagem em Segundo Plano" \
+              --notes "FocusLock v3.8 APK assinado! Novidades: (1) Código de Backup Copy/Paste (FLK1:...): exporte e restaure em 1 toque todas as suas configurações (incluindo Senha Mestre, bloqueio de Shorts/Reels, apps, rotinas, limites, filtro de notificações e tags NFC) após reinstalar; (2) Migração inicial da pílula flutuante desativada por padrão na primeira execução; (3) Inclui todas as correções de estabilidade e auto-recuperação em segundo plano da v3.7." \
               --latest
           fi
