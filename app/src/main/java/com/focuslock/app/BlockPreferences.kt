@@ -4,12 +4,17 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.util.Base64
 import android.view.inputmethod.InputMethodManager
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 
 data class NfcTagProfile(
     val uid: String,
@@ -188,6 +193,19 @@ class BlockPreferences(private val appContext: Context) {
 
     // =========================================================================
     // Orçamento Diário de Aberturas (Estilo ScreenZen)
+
+    // --- Migration helper ---------------------------------------------------
+    /**
+     * Ensures the floating pill is turned off the first time the app runs after an update.
+     * Stores a flag so it runs only once.
+     */
+    fun ensurePillOffOnFirstRun() {
+        if (!prefs.getBoolean(KEY_PILL_MIGRATION_DONE, false)) {
+            floatingPillMode = PILL_MODE_OFF
+            prefs.edit().putBoolean(KEY_PILL_MIGRATION_DONE, true).apply()
+        }
+    }
+
     // =========================================================================
 
     var isDailyBudgetEnabled: Boolean
@@ -855,11 +873,15 @@ class BlockPreferences(private val appContext: Context) {
 
     fun exportBackupJson(): String {
         val root = JSONObject()
-        root.put("version", 3)
+        root.put("version", 4)
         root.put("strictnessMode", strictnessMode)
         root.put("antiTamper", isAntiTamperEnabled)
+        root.put("blockShortsReels", isBlockShortsReelsEnabled)
         root.put("cognitiveChallenge", isCognitiveChallengeEnabled)
         root.put("customLockQuote", customLockQuote)
+        if (isMasterPasswordConfigured) {
+            root.put("masterPin", masterPin)
+        }
         root.put("dailyBudgetEnabled", isDailyBudgetEnabled)
         root.put("dailyMaxOpens", dailyMaxOpens)
         root.put("dailySessionMinutes", dailySessionMinutes)
@@ -868,6 +890,8 @@ class BlockPreferences(private val appContext: Context) {
         root.put("notifFilterEnabled", isNotificationFilterEnabled)
         root.put("notifFilterMode", notificationFilterMode)
         root.put("floatingPillMode", floatingPillMode)
+        root.put("floatingPillAlignLeft", floatingPillAlignLeft)
+        root.put("floatingPillYOffsetPx", floatingPillYOffsetPx)
         root.put("blockedPackages", JSONArray(getBlockedPackages().toList()))
         root.put("filteredNotifPackages", JSONArray(getFilteredNotificationPackages().toList()))
         root.put("timeLimitedPackages", JSONArray(getTimeLimitedPackages().toList()))
@@ -887,13 +911,47 @@ class BlockPreferences(private val appContext: Context) {
         return root.toString(2)
     }
 
-    fun importBackupJson(jsonString: String): Boolean {
+    /**
+     * Gera um código compacto de linha única (FLK1:...) comprimido com GZIP + Base64,
+     * ideal para copiar/colar sem quebrar formatação.
+     */
+    fun exportBackupCode(): String {
+        val compactJson = JSONObject(exportBackupJson()).toString()
+        val baos = ByteArrayOutputStream()
+        GZIPOutputStream(baos).use { gzip ->
+            gzip.write(compactJson.toByteArray(Charsets.UTF_8))
+        }
+        val encoded = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP or Base64.URL_SAFE)
+        return "FLK1:$encoded"
+    }
+
+    fun importBackupJson(rawInput: String): Boolean {
+        val trimmed = rawInput.trim()
+        val jsonString = if (trimmed.startsWith("FLK1:")) {
+            try {
+                val payload = trimmed.removePrefix("FLK1:").trim()
+                val compressed = Base64.decode(payload, Base64.NO_WRAP or Base64.URL_SAFE)
+                GZIPInputStream(ByteArrayInputStream(compressed)).bufferedReader(Charsets.UTF_8).use {
+                    it.readText()
+                }
+            } catch (_: Exception) {
+                return false
+            }
+        } else {
+            trimmed
+        }
+
         return try {
             val root = JSONObject(jsonString)
             strictnessMode = root.optString("strictnessMode", strictnessMode)
             isAntiTamperEnabled = root.optBoolean("antiTamper", isAntiTamperEnabled)
+            isBlockShortsReelsEnabled = root.optBoolean("blockShortsReels", isBlockShortsReelsEnabled)
             isCognitiveChallengeEnabled = root.optBoolean("cognitiveChallenge", isCognitiveChallengeEnabled)
             customLockQuote = root.optString("customLockQuote", customLockQuote)
+            val importedPin = root.optString("masterPin", "")
+            if (importedPin.isNotBlank()) {
+                masterPin = importedPin
+            }
             isDailyBudgetEnabled = root.optBoolean("dailyBudgetEnabled", isDailyBudgetEnabled)
             dailyMaxOpens = root.optInt("dailyMaxOpens", dailyMaxOpens)
             dailySessionMinutes = root.optInt("dailySessionMinutes", dailySessionMinutes)
@@ -902,6 +960,8 @@ class BlockPreferences(private val appContext: Context) {
             isNotificationFilterEnabled = root.optBoolean("notifFilterEnabled", isNotificationFilterEnabled)
             notificationFilterMode = root.optString("notifFilterMode", notificationFilterMode)
             floatingPillMode = root.optString("floatingPillMode", floatingPillMode)
+            floatingPillAlignLeft = root.optBoolean("floatingPillAlignLeft", floatingPillAlignLeft)
+            floatingPillYOffsetPx = root.optInt("floatingPillYOffsetPx", floatingPillYOffsetPx)
 
             root.optJSONArray("blockedPackages")?.let { arr ->
                 val set = mutableSetOf<String>()
@@ -1013,7 +1073,9 @@ class BlockPreferences(private val appContext: Context) {
         private const val KEY_TIME_LIMITED_PACKAGES_JSON = "time_limited_packages_json"
         private const val KEY_NOTIF_FILTER_ENABLED = "notif_filter_enabled"
         private const val KEY_NOTIF_FILTER_MODE = "notif_filter_mode"
-        private const val KEY_FLOATING_PILL_MODE = "floating_pill_mode"
+        // Migration flag to set floating pill OFF on first run after update
+private const val KEY_PILL_MIGRATION_DONE = "pill_migration_done"
+private const val KEY_FLOATING_PILL_MODE = "floating_pill_mode"
         private const val KEY_FLOATING_PILL_Y_OFFSET = "floating_pill_y_offset"
         private const val KEY_FLOATING_PILL_ALIGN_LEFT = "floating_pill_align_left"
         private const val KEY_FILTERED_NOTIF_PACKAGES_JSON = "filtered_notif_packages_json"

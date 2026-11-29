@@ -144,6 +144,8 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         prefs = (application as FocusLockApp).prefs
+        // Ensure floating pill is disabled on first run after update
+        prefs.ensurePillOffOnFirstRun()
         notifStore = NotificationFilterStore.getInstance(this)
         setupTabs()
         setupNfc()
@@ -872,10 +874,14 @@ class MainActivity : AppCompatActivity() {
 
         // Backup & Restauração
         binding.btnExportBackup.setOnClickListener {
-            val json = prefs.exportBackupJson()
+            val code = prefs.exportBackupCode()
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            clipboard.setPrimaryClip(ClipData.newPlainText("FocusLock Backup JSON", json))
-            Toast.makeText(this, "Backup JSON copiado para a área de transferência!", Toast.LENGTH_LONG).show()
+            clipboard.setPrimaryClip(ClipData.newPlainText("FocusLock Backup", code))
+            Toast.makeText(
+                this,
+                "Código de backup copiado! Guarde-o para restaurar tudo após reinstalar.",
+                Toast.LENGTH_LONG
+            ).show()
         }
 
         binding.btnImportBackup.setOnClickListener {
@@ -894,13 +900,13 @@ class MainActivity : AppCompatActivity() {
         val clipText = clipboard.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim() ?: ""
 
         val input = EditText(this).apply {
-            hint = "Cole aqui o JSON de backup do FocusLock..."
+            hint = "Cole aqui o código (FLK1:...) ou JSON de backup..."
             minLines = 5
             maxLines = 10
             setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_white))
             setHintTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
             textSize = 12f
-            if (clipText.startsWith("{") && clipText.contains("strictnessMode")) {
+            if (clipText.startsWith("FLK1:") || (clipText.startsWith("{") && clipText.contains("strictnessMode"))) {
                 setText(clipText)
             }
         }
@@ -913,7 +919,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         AlertDialog.Builder(this)
-            .setTitle("Importar Backup JSON")
+            .setTitle("Importar Backup (Código ou JSON)")
             .setView(container)
             .setPositiveButton("Restaurar") { _, _ ->
                 val raw = input.text?.toString()?.trim() ?: ""
@@ -924,7 +930,7 @@ class MainActivity : AppCompatActivity() {
                     refreshWellbeingAsync()
                     Toast.makeText(this, "Configurações restauradas com sucesso!", Toast.LENGTH_LONG).show()
                 } else {
-                    Toast.makeText(this, "JSON inválido. Verifique o conteúdo colado.", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Código ou JSON inválido. Verifique o conteúdo colado.", Toast.LENGTH_SHORT).show()
                 }
             }
             .setNegativeButton("Cancelar", null)
